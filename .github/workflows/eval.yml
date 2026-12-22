@@ -1,0 +1,121 @@
+name: TraceHub CI & Evaluation Gate
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend-checks:
+    name: Backend Lint, Tests, Hybrid SQL & Fixtures
+    runs-on: ubuntu-latest
+
+    services:
+      db:
+        image: pgvector/pgvector:1.0.0-pg18
+        env:
+          POSTGRES_USER: tracehub
+          POSTGRES_PASSWORD: tracehub
+          POSTGRES_DB: tracehub
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tracehub -d tracehub"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://tracehub:tracehub@localhost:5432/tracehub
+      SKIP_RERANKER_LOAD: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen
+
+      - name: Apply migration twice (idempotency check)
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/001_init.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/001_init.sql
+
+      - name: Ruff lint
+        working-directory: backend
+        run: uv run ruff check .
+
+      - name: Pytest (unit, mocked API, and hybrid SQL DB test)
+        working-directory: backend
+        run: uv run pytest -v
+
+      - name: Verify gold_set.jsonl & red-team fixtures
+        working-directory: backend
+        run: uv run python ../eval/run_retrieval_metrics.py --verify-fixtures-only
+
+  frontend-checks:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check if web/package.json exists
+        id: check_web
+        run: |
+          if [ -f web/package.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.check_web.outputs.exists == 'true'
+        with:
+          node-version: "22"
+
+      - name: Install, typecheck, and build frontend
+        if: steps.check_web.outputs.exists == 'true'
+        working-directory: web
+        run: npm ci && npx tsc --noEmit && npm run build
+
+  deepeval-gate:
+    name: DeepEval Regression Gate (Main / Manual)
+    needs: [backend-checks]
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HAS_EVAL_KEY: ${{ secrets.OPENAI_API_KEY != '' || secrets.DEEPEVAL_API_KEY != '' }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      DEEPEVAL_API_KEY: ${{ secrets.DEEPEVAL_API_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip notice when evaluator secret is absent
+        if: env.HAS_EVAL_KEY != 'true'
+        run: echo "No OPENAI_API_KEY / DEEPEVAL_API_KEY secret configured; skipping DeepEval gate."
+
+      - name: Install uv
+        if: env.HAS_EVAL_KEY == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install backend + eval dependencies
+        if: env.HAS_EVAL_KEY == 'true'
+        working-directory: backend
+        run: uv sync --frozen --extra eval
+
+      - name: Run DeepEval regression gate
+        if: env.HAS_EVAL_KEY == 'true'
+        working-directory: backend
+        run: uv run deepeval test run ../eval/test_deepeval.py

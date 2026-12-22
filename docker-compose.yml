@@ -1,0 +1,23 @@
+services:
+  db:
+    image: pgvector/pgvector:1.0.0-pg18
+    container_name: tracehub-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tracehub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tracehub}
+      POSTGRES_DB: ${POSTGRES_DB:-tracehub}
+    ports:
+      - "5432:5432"
+    volumes:
+      # PostgreSQL 18 stores data under /var/lib/postgresql/18/docker — do NOT mount /var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tracehub} -d ${POSTGRES_DB:-tracehub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  pgdata:

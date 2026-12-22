@@ -1,0 +1,1 @@
+"""TraceHub backend application package."""
