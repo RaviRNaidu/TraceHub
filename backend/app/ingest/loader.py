@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 import yaml
 
+from app.config import PROJECT_ROOT
+
 SourceType = Literal["docs", "code", "postmortem"]
 
 ALLOWED_EXTENSIONS = frozenset(
@@ -27,8 +29,15 @@ IGNORED_DIRS = frozenset(
 )
 IGNORED_FILENAMES = frozenset({"package-lock.json", "uv.lock", "yarn.lock"})
 MAX_FILE_SIZE_BYTES = 1024 * 1024  # 1 MB
+MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024
 
-POSTMORTEM_PATH_TOKENS = ("postmortem", "post-mortem", "incident", "outage")
+POSTMORTEM_PATH_TOKENS = (
+    "postmortem",
+    "post-mortem",
+    "incident",
+    "outage",
+    "anomaly_collection",
+)
 POSTMORTEM_FRONTMATTER_KEYS = ("incident_date", "root_cause", "provider")
 FRONTMATTER_METADATA_KEYS = (
     "date",
@@ -119,16 +128,29 @@ def parse_yaml_frontmatter(text: str) -> tuple[dict[str, Any], str, int]:
 def classify_source_type(
     rel_path: str,
     frontmatter: dict[str, Any] | None = None,
+    *,
+    repo_name: str | None = None,
+    source_root: str | Path | None = None,
+    source_type_override: SourceType | None = None,
 ) -> SourceType:
     """Classify a document into 'postmortem', 'docs', or 'code'."""
-    lowered = rel_path.lower()
-    if any(token in lowered for token in POSTMORTEM_PATH_TOKENS):
+    if source_type_override is not None:
+        return source_type_override
+
+    normalized_rel = rel_path.replace("\\", "/")
+    hints = [normalized_rel.lower()]
+    if repo_name:
+        hints.append(repo_name.lower())
+    if source_root is not None:
+        hints.append(str(source_root).replace("\\", "/").lower())
+
+    if any(token in hint for hint in hints for token in POSTMORTEM_PATH_TOKENS):
         return "postmortem"
 
     if frontmatter and any(frontmatter.get(k) for k in POSTMORTEM_FRONTMATTER_KEYS):
         return "postmortem"
 
-    ext = Path(rel_path).suffix.lower()
+    ext = Path(normalized_rel).suffix.lower()
     if ext in DOCS_EXTENSIONS:
         return "docs"
 
@@ -202,7 +224,7 @@ def resolve_allowed_local_path(
     if not path_str or not path_str.strip():
         raise ValueError("Ingestion path must not be empty.")
 
-    root_base = (base_dir or Path.cwd()).resolve()
+    root_base = (base_dir or PROJECT_ROOT).resolve()
     raw_candidate = Path(path_str.strip())
     candidate = (
         raw_candidate.resolve()
@@ -237,13 +259,13 @@ def resolve_allowed_local_path(
     )
 
 
-def _should_skip_file(file_path: Path) -> bool:
+def _should_skip_file(file_path: Path, max_bytes: int) -> bool:
     if file_path.name in IGNORED_FILENAMES:
         return True
     if file_path.suffix.lower() not in ALLOWED_EXTENSIONS:
         return True
     try:
-        if file_path.stat().st_size > MAX_FILE_SIZE_BYTES:
+        if file_path.stat().st_size > max_bytes:
             return True
     except OSError:
         return True
@@ -255,8 +277,10 @@ def _load_single_file(
     root_dir: Path,
     repo_name: str,
     source_url_prefix: str | None = None,
+    source_type_override: SourceType | None = None,
+    max_bytes: int = MAX_FILE_SIZE_BYTES,
 ) -> LoadedDocument | None:
-    if _should_skip_file(file_path):
+    if _should_skip_file(file_path, max_bytes):
         return None
 
     try:
@@ -264,7 +288,7 @@ def _load_single_file(
     except OSError:
         return None
 
-    if len(raw) > MAX_FILE_SIZE_BYTES or is_binary_bytes(raw):
+    if len(raw) > max_bytes or is_binary_bytes(raw):
         return None
 
     try:
@@ -281,7 +305,13 @@ def _load_single_file(
     if ext in DOCS_EXTENSIONS:
         frontmatter, _, _ = parse_yaml_frontmatter(content)
 
-    source_type = classify_source_type(rel_path, frontmatter)
+    source_type = classify_source_type(
+        rel_path,
+        frontmatter,
+        repo_name=repo_name,
+        source_root=root_dir,
+        source_type_override=source_type_override,
+    )
     title = _extract_title(rel_path, source_type, content, frontmatter)
     source_url = frontmatter.get("source_url")
     if not isinstance(source_url, str) or not source_url.strip():
@@ -305,6 +335,7 @@ def load_directory_documents(
     repo_name: str,
     *,
     source_url_prefix: str | None = None,
+    source_type_override: SourceType | None = None,
 ) -> list[LoadedDocument]:
     """Load all eligible documents from a local directory or single file."""
     if not target_path.exists():
@@ -315,7 +346,9 @@ def load_directory_documents(
             target_path,
             target_path.parent,
             repo_name,
+            max_bytes=MAX_SINGLE_FILE_BYTES,
             source_url_prefix=source_url_prefix,
+            source_type_override=source_type_override,
         )
         return [doc] if doc is not None else []
 
@@ -334,6 +367,7 @@ def load_directory_documents(
             target_path,
             repo_name,
             source_url_prefix=source_url_prefix,
+            source_type_override=source_type_override,
         )
         if doc is not None:
             documents.append(doc)

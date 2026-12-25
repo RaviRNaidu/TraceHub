@@ -1,3 +1,5 @@
+import { motion } from "motion/react";
+import { SpotlightCard } from "./ui/Glass";
 import type { CandidateChunk } from "../api/client";
 
 interface SourceCardProps {
@@ -47,7 +49,9 @@ export function SourceCard({
     : candidate.heading_path;
 
   return (
-    <article
+    <motion.article initial={{opacity: 0, y:12}} animate={{opacity:1,y:0}}
+      transition={{type:"spring", stiffness:260, damping:28, delay:Math.min(rankIndex ?? 1, 6)*0.035}}
+    ><SpotlightCard
       id={domId}
       className={[
         "rounded-lg border p-3.5 transition-colors",
@@ -135,6 +139,6 @@ export function SourceCard({
           </span>
         )}
       </div>
-    </article>
+    </SpotlightCard></motion.article>
   );
 }

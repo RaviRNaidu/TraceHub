@@ -96,7 +96,8 @@ class PostgresEmbeddingCache:
             rows = await cur.fetchall()
         result: dict[str, list[float]] = {}
         for cache_key, embedding in rows:
-            result[str(cache_key)] = [float(x) for x in embedding]
+            raw_vals = embedding.to_list() if hasattr(embedding, "to_list") else embedding
+            result[str(cache_key)] = [float(x) for x in raw_vals]
         return result
 
     async def put_many(
@@ -134,6 +135,7 @@ class GeminiEmbeddingClient:
         max_retries: int = 3,
         base_backoff_seconds: float = 1.0,
         timeout_seconds: float = 30.0,
+        cache_only: bool = False,
     ) -> None:
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
@@ -150,6 +152,7 @@ class GeminiEmbeddingClient:
         self.max_retries = max_retries
         self.base_backoff_seconds = base_backoff_seconds
         self.timeout_seconds = timeout_seconds
+        self.cache_only = cache_only
 
     @property
     def endpoint_url(self) -> str:
@@ -280,6 +283,11 @@ class GeminiEmbeddingClient:
                 missing_by_key[key] = text
 
         if missing_by_key:
+            if self.cache_only:
+                raise EmbeddingConfigError(
+                    "Query embedding is not cached; external embeddings are disabled. "
+                    "Choose a pre-indexed demo query."
+                )
             missing_items = list(missing_by_key.items())
             new_cache_entries: list[tuple[str, str, int, TaskType, list[float]]] = []
 

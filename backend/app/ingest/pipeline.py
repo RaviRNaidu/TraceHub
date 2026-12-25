@@ -9,6 +9,7 @@ import logging
 import sys
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from pgvector.psycopg import register_vector_async
@@ -17,7 +18,12 @@ from psycopg import AsyncConnection
 from app.config import Settings, get_settings
 from app.ingest.chunker import ChunkDraft, ChunkStrategy, chunk_document
 from app.ingest.embeddings import GeminiEmbeddingClient, PostgresEmbeddingCache
-from app.ingest.loader import LoadedDocument, load_directory_documents, prepare_source_path
+from app.ingest.loader import (
+    LoadedDocument,
+    SourceType,
+    load_directory_documents,
+    prepare_source_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +211,7 @@ async def run_ingestion_job(
     repo_name: str,
     strategy: ChunkStrategy = "structured",
     *,
+    source_type_override: SourceType | None = None,
     settings: Settings | None = None,
     job_id: uuid.UUID | None = None,
 ) -> IngestionSummary:
@@ -232,8 +239,10 @@ async def run_ingestion_job(
             api_key=cfg.gemini_api_key,
             model=cfg.embed_model,
             output_dim=cfg.embed_dim,
-            batch_size=cfg.embed_batch_size,
+            batch_size=min(cfg.embed_batch_size, 16),
             cache=cache,
+            max_retries=5,
+            base_backoff_seconds=15.0,
         )
 
         try:
@@ -246,6 +255,7 @@ async def run_ingestion_job(
                         local_path,
                         repo_name,
                         source_url_prefix=url_prefix,
+                        source_type_override=source_type_override,
                     )
 
             documents = await asyncio.to_thread(_load)
@@ -281,7 +291,19 @@ async def run_ingestion_job(
                     embeddings,
                     content_changed=content_changed,
                 )
+                await conn.commit()
                 chunks_written += written
+                logger.info(
+                    "[%d/%d] %s (%s) -> +%d chunks (total=%d)",
+                    files_scanned,
+                    len(documents),
+                    doc.rel_path,
+                    strategy,
+                    written,
+                    chunks_written,
+                )
+                # Pace requests gently to stay within Gemini free-tier per-minute limits.
+                await asyncio.sleep(2.25)
 
             await _finish_job_row(
                 conn,
@@ -344,6 +366,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="structured",
         help="Chunking strategy to run (default: structured).",
     )
+    parser.add_argument(
+        "--source-type",
+        choices=("docs", "code", "postmortem"),
+        default=None,
+        help="Optional override for automatic source_type classification.",
+    )
     return parser.parse_args(argv)
 
 
@@ -356,9 +384,15 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = asyncio.run(
         run_ingestion_job(
-            source=args.path,
+            # Explicit CLI paths (e.g. ../corpus from backend/) retain shell semantics.
+            source=(
+                str(Path(args.path).resolve())
+                if args.path.startswith(("../", "./", "..\\", ".\\"))
+                else args.path
+            ),
             repo_name=args.repo,
             strategy=args.strategy,
+            source_type_override=args.source_type,
         )
     )
     print(

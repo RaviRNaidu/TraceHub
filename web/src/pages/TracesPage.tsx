@@ -112,7 +112,7 @@ export function TracesPage() {
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50">
+      <div className="overflow-x-auto glass-panel">
         <table className="w-full min-w-[780px] text-left text-xs">
           <thead className="border-b border-slate-800 bg-slate-950/70 font-mono text-[11px] uppercase text-slate-400">
             <tr>
@@ -201,7 +201,7 @@ export function TracesPage() {
       </div>
 
       {selectedId && (
-        <section className="space-y-4 rounded-xl border border-slate-700 bg-slate-900/70 p-4">
+        <section className="space-y-4 glass-panel p-4">
           {detailLoading || !detail ? (
             <p className="text-xs text-slate-400">Loading trace {selectedId}...</p>
           ) : (

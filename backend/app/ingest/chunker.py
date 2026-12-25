@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from app.ingest.loader import LoadedDocument, estimate_tokens, parse_yaml_frontmatter
+from app.ingest.loader import LoadedDocument, SourceType, estimate_tokens, parse_yaml_frontmatter
 
 ChunkStrategy = Literal["fixed", "structured"]
 
@@ -662,10 +663,208 @@ def _chunk_other_code(
     return drafts
 
 
+def _format_json_record(record_id: str, value: Any) -> str:
+    """Format a postmortem JSON incident record cleanly while skipping empty fields."""
+    if not isinstance(value, dict):
+        return f"record_id: {record_id}\n{json.dumps(value, ensure_ascii=False)}"
+
+    lines = [f"record_id: {record_id}"]
+    for key, val in value.items():
+        if val is None:
+            continue
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if not cleaned:
+                continue
+            lines.append(f"{key}: {cleaned}")
+        elif isinstance(val, list):
+            non_empty = [str(item).strip() for item in val if str(item).strip()]
+            if non_empty:
+                lines.append(f"{key}: {', '.join(non_empty)}")
+        else:
+            lines.append(f"{key}: {json.dumps(val, ensure_ascii=False)}")
+    return "\n".join(lines)
+
+
+def _extract_json_records(data: Any) -> list[tuple[str, Any]]:
+    """Extract (record_id, payload) pairs from supported postmortem JSON shapes."""
+    if isinstance(data, list):
+        records: list[tuple[str, Any]] = []
+        for idx, item in enumerate(data):
+            if isinstance(item, dict):
+                rec_id = item.get("id") or item.get("record_id") or f"record-{idx}"
+            else:
+                rec_id = f"record-{idx}"
+            records.append((str(rec_id), item))
+        return records
+
+    if isinstance(data, dict):
+        # Single-key wrapper around a list of incident dicts: {"incidents": [...]}
+        if len(data) == 1:
+            only_key, only_val = next(iter(data.items()))
+            if isinstance(only_val, list):
+                records = []
+                for idx, item in enumerate(only_val):
+                    if isinstance(item, dict):
+                        rec_id = (
+                            item.get("id")
+                            or item.get("record_id")
+                            or f"{only_key}-{idx}"
+                        )
+                    else:
+                        rec_id = f"{only_key}-{idx}"
+                    records.append((str(rec_id), item))
+                return records
+
+        # Dict-of-objects schema (e.g., anomaly_collection AWS/Azure/Google JSONs)
+        return [(str(key), val) for key, val in data.items()]
+
+    return []
+
+
+def _split_text_windows(
+    text: str,
+    *,
+    target_chars: int,
+    overlap_chars: int,
+) -> list[str]:
+    """Split a long record into overlapping character windows preferring whitespace breaks."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= target_chars:
+        return [cleaned]
+
+    safe_overlap = max(0, min(overlap_chars, target_chars - 1))
+    step = target_chars - safe_overlap
+    parts: list[str] = []
+    pos = 0
+    total = len(cleaned)
+
+    while pos < total:
+        end = min(total, pos + target_chars)
+        if end < total:
+            # Prefer snapping backward to whitespace inside the last 15% of the window.
+            snap_floor = pos + int(target_chars * 0.85)
+            ws_pos = cleaned.rfind(" ", snap_floor, end)
+            nl_pos = cleaned.rfind("\n", snap_floor, end)
+            best_break = max(ws_pos, nl_pos)
+            if best_break > pos:
+                end = best_break
+
+        piece = cleaned[pos:end].strip()
+        if piece:
+            parts.append(piece)
+
+        if end >= total:
+            break
+        next_pos = max(pos + 1, end - safe_overlap)
+        if next_pos <= pos:
+            next_pos = pos + step
+        pos = next_pos
+
+    return parts
+
+
+def chunk_postmortem_json(
+    text: str,
+    *,
+    base_metadata: dict[str, Any] | None = None,
+    target_tokens: int = STRUCTURED_TARGET_TOKENS,
+    overlap_tokens: int = STRUCTURED_OVERLAP_TOKENS,
+) -> list[ChunkDraft]:
+    """Chunk structured postmortem JSON files record-by-record with overlap fallback."""
+    if not text.strip():
+        return []
+
+    meta_base = dict(base_metadata) if base_metadata else {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return _chunk_other_code(
+            text,
+            ".json",
+            base_metadata=meta_base,
+            target_tokens=target_tokens,
+            overlap_tokens=overlap_tokens,
+        )
+
+    records = _extract_json_records(data)
+    if not records:
+        return _chunk_other_code(
+            text,
+            ".json",
+            base_metadata=meta_base,
+            target_tokens=target_tokens,
+            overlap_tokens=overlap_tokens,
+        )
+
+    target_chars = max(1, target_tokens * CHARS_PER_TOKEN)
+    overlap_chars = max(0, min(overlap_tokens * CHARS_PER_TOKEN, target_chars - 1))
+    total_lines = max(1, text.count("\n") + 1)
+
+    # Locate approximate start/end lines for each record key in the raw JSON text.
+    record_spans: list[tuple[int, int]] = []
+    search_cursor = 0
+    key_starts: list[int] = []
+    for rec_id, _ in records:
+        pattern = re.compile(rf'"{re.escape(rec_id)}"\s*:')
+        match = pattern.search(text, search_cursor)
+        if match is None:
+            match = pattern.search(text)
+        if match is not None:
+            key_starts.append(text.count("\n", 0, match.start()) + 1)
+            search_cursor = max(search_cursor, match.end())
+        else:
+            key_starts.append(1)
+
+    for idx, start_line in enumerate(key_starts):
+        if idx + 1 < len(key_starts) and key_starts[idx + 1] > start_line:
+            end_line = key_starts[idx + 1] - 1
+        elif idx + 1 < len(key_starts):
+            end_line = start_line
+        else:
+            end_line = total_lines
+        record_spans.append((start_line, max(start_line, end_line)))
+
+    drafts: list[ChunkDraft] = []
+    for (rec_id, rec_val), (s_line, e_line) in zip(records, record_spans, strict=True):
+        formatted = _format_json_record(rec_id, rec_val)
+        pieces = _split_text_windows(
+            formatted,
+            target_chars=target_chars,
+            overlap_chars=overlap_chars,
+        )
+        rec_meta = {**meta_base, "record_id": rec_id}
+        if isinstance(rec_val, dict):
+            if rec_val.get("title"):
+                rec_meta["record_title"] = str(rec_val["title"])
+            if rec_val.get("time"):
+                rec_meta["incident_date"] = str(rec_val["time"])
+
+        for piece in pieces:
+            drafts.append(
+                ChunkDraft(
+                    content=piece,
+                    chunk_index=len(drafts),
+                    chunk_strategy="structured",
+                    heading_path=rec_id,
+                    symbol_name=rec_id,
+                    start_line=s_line,
+                    end_line=e_line,
+                    token_count=estimate_tokens(piece),
+                    metadata=dict(rec_meta),
+                )
+            )
+
+    return drafts
+
+
 def chunk_structured(
     text: str,
     *,
     rel_path: str,
+    source_type: SourceType | None = None,
     base_metadata: dict[str, Any] | None = None,
     target_tokens: int = STRUCTURED_TARGET_TOKENS,
     overlap_tokens: int = STRUCTURED_OVERLAP_TOKENS,
@@ -677,6 +876,13 @@ def chunk_structured(
         raise ValueError("overlap_tokens must be strictly less than target_tokens")
 
     ext = Path(rel_path).suffix.lower()
+    if ext == ".json" and source_type == "postmortem":
+        return chunk_postmortem_json(
+            text,
+            base_metadata=base_metadata,
+            target_tokens=target_tokens,
+            overlap_tokens=overlap_tokens,
+        )
     if ext in {".md", ".mdx", ".txt"}:
         return _chunk_markdown(
             text,
@@ -708,6 +914,7 @@ def chunk_document(doc: LoadedDocument, strategy: ChunkStrategy) -> list[ChunkDr
         return chunk_structured(
             doc.content,
             rel_path=doc.rel_path,
+            source_type=doc.source_type,
             base_metadata=doc.metadata,
         )
     raise ValueError(f"Unsupported chunk strategy: {strategy!r}")

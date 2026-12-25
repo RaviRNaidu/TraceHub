@@ -7,7 +7,9 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -506,3 +508,53 @@ async def test_ingest_security_and_job_status() -> None:
         assert job_resp.json()["id"] == job_id
 
     assert len(scheduled) == 1
+
+
+async def test_upload_and_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.ingest.loader import MAX_SINGLE_FILE_BYTES, load_directory_documents
+
+    monkeypatch.setattr("app.ingest.uploads.PROJECT_ROOT", tmp_path)
+    app = create_app()
+    jobs = InMemoryJobStore()
+    runner = AsyncMock()
+    app.dependency_overrides[get_job_store] = lambda: jobs
+    app.dependency_overrides[get_job_runner] = lambda: runner
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        fields = {"repo_name": "Demo", "strategy": "fixed", "source_type": "postmortem"}
+        content = b"a" * MAX_SINGLE_FILE_BYTES
+        response = await client.post("/api/ingest/upload", data=fields,
+                                     files={"file": ("../folder/report.md", content)})
+        assert response.status_code == 202, response.text
+        job_id = response.json()["job_id"]
+        assert (await client.get(f"/api/jobs/{job_id}")).json()["status"] == "queued"
+        dest = tmp_path / "corpus" / "uploads" / "demo" / "report.md"
+        runner.assert_awaited_once_with(dest.as_posix(), "demo", "fixed", job_id,
+                                        get_settings(), "postmortem")
+        assert dest.read_bytes() == content
+        assert load_directory_documents(dest, "demo")[0].rel_path == "report.md"
+
+        for filename, payload, repo, expected in [
+            ("a.exe", b"text", "demo", 400),
+            ("a.md", content + b"a", "demo", 413),
+            ("a.md", b"text", "../escape", 400),
+            ("a.md", b"text", "httpx", 400),
+            ("report.md", b"different text", "demo", 409),
+        ]:
+            result = await client.post("/api/ingest/upload", data={"repo_name": repo},
+                                       files={"file": (filename, payload)})
+            assert result.status_code == expected
+        assert len(jobs.jobs) == 1
+        assert dest.read_bytes() == content
+
+
+def test_relative_ingest_paths_from_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.ingest.loader import prepare_source_path
+
+    backend = tmp_path / "backend"
+    backend.mkdir()
+    monkeypatch.chdir(backend)
+    monkeypatch.setattr("app.ingest.loader.PROJECT_ROOT", tmp_path)
+    with prepare_source_path("corpus/demo", ["corpus"]) as (path, _):
+        assert path == tmp_path / "corpus" / "demo"

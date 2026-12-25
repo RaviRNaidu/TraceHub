@@ -15,6 +15,12 @@ if TYPE_CHECKING:
 CITATION_RE = re.compile(r"\[(S\d+)\]")
 
 
+def normalize_citation_labels(answer_text: str) -> str:
+    """Canonicalize citation typography; leave source IDs for strict validation."""
+    answer_text = re.sub(r"\[\s*(S\d+)\s*\]", r"[\1]", answer_text)
+    return re.sub(r"【\s*(S\d+)\s*】", r"[\1]", answer_text)
+
+
 def verify_citations(
     answer_text: str,
     num_sources: int,

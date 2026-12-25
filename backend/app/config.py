@@ -3,8 +3,8 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_ENV_FILES = (_REPO_ROOT / ".env", Path(".env"))
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_ENV_FILES = (PROJECT_ROOT / ".env", Path(".env"))
 _PLACEHOLDER_PREFIXES = ("your_", "changeme", "<")
 
 
@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     embed_model: str = "gemini-embedding-001"
     embed_dim: int = 768
     embed_batch_size: int = 32
+    embedding_cache_only: bool = False
 
     # Local CPU Cross-Encoder Reranker
     rerank_model: str = "cross-encoder/ms-marco-MiniLM-L6-v2"

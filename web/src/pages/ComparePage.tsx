@@ -1,3 +1,4 @@
+import { SpotlightCard } from "../components/ui/Glass";
 import { type FormEvent, useState } from "react";
 import {
   type CandidateChunk,
@@ -115,7 +116,7 @@ export function ComparePage() {
     <div className="space-y-5">
       <form
         onSubmit={handleSubmit}
-        className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+        className="glass-panel p-4"
       >
         <div className="mb-2 flex items-center justify-between gap-2">
           <p className="text-xs text-slate-400">
@@ -206,7 +207,7 @@ export function ComparePage() {
           {columns.map(({ key, title, subtitle }) => {
             const stage = data.results[key];
             return (
-              <section
+              <SpotlightCard
                 key={key}
                 className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/40 p-3.5"
               >
@@ -244,7 +245,7 @@ export function ComparePage() {
                     />
                   ))
                 )}
-              </section>
+              </SpotlightCard>
             );
           })}
         </div>

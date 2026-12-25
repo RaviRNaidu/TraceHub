@@ -10,15 +10,19 @@ import {
 import { LatencyBar } from "../components/LatencyBar";
 import { SourceCard } from "../components/SourceCard";
 
+import { Search, ScanText, Layers3, CornerDownRight } from "lucide-react";
+import { EmptyState, ShimmerText, ShinyButton, SpotlightCard } from "../components/ui/Glass";
+
 const EXAMPLE_QUERIES = [
-  "ERR_CONN_REFUSED_5432 retry backoff",
+  "What triggered the February 28, 2017 AWS S3 outage in US-EAST-1?",
   "What timeout exception does httpx raise on a read timeout?",
-  "Summarize the payments-api pool exhaustion postmortem",
+  "What was TraceHub's Q4 2025 enterprise SaaS ARR and customer churn rate?",
 ];
 
 function renderAnswerWithCitations(
   text: string,
   allowedLabels: Set<string>,
+  onHover: (label: string | null) => void,
   onCitationClick: (label: string) => void,
 ): ReactNode[] {
   const parts = text.split(/(\[S\d+\])/g);
@@ -33,6 +37,11 @@ function renderAnswerWithCitations(
       <button
         key={idx}
         type="button"
+        disabled={!isValid}
+        onMouseEnter={() => isValid && onHover(label)}
+        onMouseLeave={() => onHover(null)}
+        onFocus={() => onHover(label)}
+        onBlur={() => onHover(null)}
         onClick={() => onCitationClick(label)}
         className={[
           "mx-0.5 inline-flex items-center rounded px-1.5 py-0.5 align-baseline font-mono text-xs font-semibold transition-colors",
@@ -75,14 +84,14 @@ export function SearchPage() {
     setHighlightedLabel(label);
     const el = document.getElementById(`search-source-${label}`);
     if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "center" });
     }
     window.setTimeout(() => {
       setHighlightedLabel((current) => (current === label ? null : current));
     }, 1800);
   };
 
-  const runSearch = async (q: string) => {
+  const runSearch = async (q: string, demo = false) => {
     const trimmed = q.trim();
     if (trimmed.length < 2) {
       setErrorMsg("Enter at least 2 characters.");
@@ -107,11 +116,11 @@ export function SearchPage() {
         {
           query: trimmed,
           strategy,
-          chunk_strategy: chunkStrategy,
+          chunk_strategy: demo ? (q.includes("httpx") ? "fixed" : "structured") : chunkStrategy,
           top_k: 5,
           filters: {
-            source_type: sourceType || null,
-            repo: repo.trim() || null,
+            source_type: demo ? null : sourceType || null,
+            repo: demo ? (q.includes("httpx") ? "httpx" : null) : repo.trim() || null,
           },
           bypass_cache: bypassCache,
         },
@@ -161,26 +170,21 @@ export function SearchPage() {
     <div className="space-y-5">
       <form
         onSubmit={handleSubmit}
-        className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 shadow-sm"
+        className="glass-panel query-panel"
       >
+        <label htmlFor="search-query" className="panel-title"><Search size={16}/>Query console</label>
         <div className="flex flex-col gap-3 md:flex-row">
           <input
-            type="text"
+            type="text" id="search-query"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Ask about docs, symbols, error codes (e.g. ERR_CONN_REFUSED_5432), or outages..."
             className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
           />
-          <button
-            type="submit"
-            disabled={isStreaming}
-            className="rounded-lg bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isStreaming ? "Streaming..." : "Ask TraceHub"}
-          </button>
+          <ShinyButton busy={isStreaming} />
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-300">
+        <div className="filter-row">
           <label className="flex items-center gap-1.5">
             <span className="text-slate-400">Retrieval</span>
             <select
@@ -242,19 +246,22 @@ export function SearchPage() {
           </label>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="example-row">
           <span className="text-[11px] uppercase tracking-wider text-slate-500">Examples:</span>
-          {EXAMPLE_QUERIES.map((example) => (
+          {EXAMPLE_QUERIES.map((example, index) => (
             <button
               key={example}
               type="button"
               onClick={() => {
                 setQuery(example);
-                void runSearch(example);
+                setChunkStrategy(example.includes("httpx") ? "fixed" : "structured");
+                setRepo(example.includes("httpx") ? "httpx" : "");
+                setSourceType("");
+                void runSearch(example, true);
               }}
-              className="rounded border border-slate-800 bg-slate-950/60 px-2 py-0.5 font-mono text-[11px] text-slate-400 transition-colors hover:border-cyan-500/50 hover:text-cyan-300"
+              className="example-chip" data-selected={query === example} title={example} aria-label={example}
             >
-              {example}
+              <CornerDownRight size={12}/>{["AWS S3 outage", "HTTPX read timeout", "Out-of-scope question"][index]}
             </button>
           ))}
         </div>
@@ -280,10 +287,9 @@ export function SearchPage() {
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <section className="space-y-4 lg:col-span-7">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <SpotlightCard className="result-panel">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Grounded Answer
+              <h2 className="panel-title"><ScanText size={16}/>Grounded answer
               </h2>
               <div className="flex items-center gap-2">
                 {anyInjection && (
@@ -313,30 +319,24 @@ export function SearchPage() {
             )}
 
             {!answer && !isStreaming ? (
-              <p className="text-sm text-slate-500">
-                Submit a query to stream a strictly cited answer grounded in{" "}
-                <code className="text-slate-400">&lt;source&gt;</code> blocks.
-              </p>
+              <EmptyState />
             ) : (
               <div className="whitespace-pre-wrap text-sm leading-7 text-slate-100">
-                {renderAnswerWithCitations(answer, allowedLabels, handleCitationClick)}
+                {renderAnswerWithCitations(answer, allowedLabels, setHighlightedLabel, handleCitationClick)}
+                {isStreaming && !answer && <ShimmerText>{candidates.length ? "Generating answer…" : "Searching and reranking…"}</ShimmerText>}
                 {isStreaming && (
                   <span className="ml-1 inline-block h-4 w-1.5 animate-pulse bg-cyan-400 align-middle" />
                 )}
               </div>
             )}
-          </div>
+          </SpotlightCard>
         </section>
 
-        <aside className="space-y-3 lg:col-span-5">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Retrieved Sources ({candidates.length})
+        <aside className="min-w-0 lg:col-span-5"><SpotlightCard className="result-panel space-y-3">
+          <h2 className="panel-title"><Layers3 size={16}/>Retrieved sources <span className="count">{candidates.length}</span>
           </h2>
           {candidates.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
-              Source chunks with exact line numbers and lexical/vector/RRF/rerank scores will appear
-              here.
-            </div>
+            <EmptyState sources />
           ) : (
             candidates.map((candidate, idx) => (
               <SourceCard
@@ -355,7 +355,7 @@ export function SearchPage() {
               />
             ))
           )}
-        </aside>
+        </SpotlightCard></aside>
       </div>
     </div>
   );

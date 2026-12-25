@@ -35,6 +35,23 @@ class InMemoryEmbeddingCache:
             self.store[cache_key] = embedding
 
 
+async def test_cache_only_serves_hits_and_blocks_misses_without_http() -> None:
+    def forbidden_request(request: httpx.Request) -> httpx.Response:
+        pytest.fail("Cache-only mode must never send an embedding HTTP request")
+
+    cache = InMemoryEmbeddingCache()
+    key = make_embedding_cache_key("gemini-embedding-001", 768, "RETRIEVAL_QUERY", "cached")
+    cache.store[key] = [0.1] * 768
+    async with httpx.AsyncClient(transport=httpx.MockTransport(forbidden_request)) as http:
+        client = GeminiEmbeddingClient(
+            api_key="test-key", cache=cache, cache_only=True, http_client=http
+        )
+        assert await client.embed_query("cached") == cache.store[key]
+        with pytest.raises(EmbeddingConfigError, match="external embeddings are disabled"):
+            await client.embed_query("uncached")
+    assert cache.put_calls == 0
+
+
 def _fake_vector(seed: float, dim: int = 768) -> list[float]:
     return [seed] + [0.0] * (dim - 1)
 

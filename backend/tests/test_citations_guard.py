@@ -26,7 +26,13 @@ from app.search.guard import (
     should_abstain,
     tag_injection_candidates,
 )
-from app.trace.store import verify_citations
+from app.trace.store import normalize_citation_labels, verify_citations
+
+
+def test_citation_typography_normalization_preserves_invalid_source_ids() -> None:
+    text = normalize_citation_labels("Claim [ S1 ] and 【S99】.")
+    assert text == "Claim [S1] and [S99]."
+    assert verify_citations(text, 1) == (0.5, ["S99"])
 
 
 def _sample_candidate(

@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    status,
+)
+from fastapi.routing import APIRoute
 
 from app.config import Settings, get_settings
 from app.db import get_pool
 from app.ingest.loader import (
+    MAX_SINGLE_FILE_BYTES,
+    SourceType,
     is_https_git_url,
     resolve_allowed_local_path,
     validate_git_url,
 )
+from app.ingest.uploads import store_upload, upload_destination
 from app.schemas import ChunkStrategy, IngestRequest, IngestResponse, JobStatusResponse
 
 router = APIRouter(tags=["ingest"])
@@ -92,6 +107,7 @@ async def _default_run_job(
     strategy: ChunkStrategy,
     job_id: str,
     settings: Settings,
+    source_type: SourceType | None = None,
 ) -> None:
     from app.ingest.pipeline import run_ingestion_job
 
@@ -101,6 +117,7 @@ async def _default_run_job(
         strategy=strategy,
         settings=settings,
         job_id=uuid.UUID(job_id),
+        source_type_override=source_type,
     )
 
 
@@ -142,6 +159,66 @@ async def enqueue_ingest(
         settings,
     )
     return IngestResponse(job_id=job_id, status="queued")
+
+
+class LimitedUploadRoute(APIRoute):
+    """Bound the entire multipart request before the parser spools files to disk."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def bounded(request: Request):
+            limit = MAX_SINGLE_FILE_BYTES + 64 * 1024  # multipart headers and form fields
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > limit:
+                    raise HTTPException(413, "Upload exceeds the 2 MB file limit.")
+                body.extend(chunk)
+
+            async def receive():
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+            return await handler(Request(request.scope, receive))
+
+        return bounded
+
+
+upload_router = APIRouter(route_class=LimitedUploadRoute)
+
+
+@upload_router.post("/ingest/upload", response_model=IngestResponse, status_code=202)
+async def enqueue_upload(
+    background_tasks: BackgroundTasks,
+    file: Annotated[UploadFile, File()],
+    repo_name: Annotated[str, Form()],
+    strategy: Annotated[ChunkStrategy, Form()] = "structured",
+    source_type: Annotated[SourceType, Form()] = "docs",
+    job_store: JobStore = Depends(get_job_store),
+    job_runner: Callable[..., Any] = Depends(get_job_runner),
+) -> IngestResponse:
+    settings = get_settings()
+    repo = repo_name.strip().lower()
+    try:
+        path = upload_destination(repo, file.filename or "", settings.ingest_allowed_roots_list)
+        data = await file.read(MAX_SINGLE_FILE_BYTES + 1)
+        if len(data) > MAX_SINGLE_FILE_BYTES:
+            raise HTTPException(413, "File exceeds 2 MB.")
+        if not data.strip() or b"\x00" in data or not data.decode("utf-8").strip():
+            raise ValueError("Upload a non-empty UTF-8 text document.")
+        await asyncio.to_thread(store_upload, path, data)
+    except UnicodeDecodeError as exc:
+        raise HTTPException(400, "Upload a UTF-8 text document.") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    source = path.as_posix()
+    job_id = await job_store.create_job(source, strategy)
+    background_tasks.add_task(job_runner, source, repo, strategy, job_id, settings, source_type)
+    return IngestResponse(job_id=job_id, status="queued")
+
+
+router.include_router(upload_router)
 
 
 @router.get("/jobs/{job_id}", response_model=JobStatusResponse)

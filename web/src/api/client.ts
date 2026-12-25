@@ -334,3 +334,14 @@ export async function fetchJobStatus(jobId: string): Promise<JobStatusResponse> 
   }
   return (await resp.json()) as JobStatusResponse;
 }
+
+export async function postUpload(file: File, repo: string, strategy: ChunkStrategy, type: SourceType): Promise<IngestResponse> {
+  const body = new FormData();
+  body.set("file", file);
+  body.set("repo_name", repo);
+  body.set("strategy", strategy);
+  body.set("source_type", type);
+  const resp = await fetch(apiUrl("/api/ingest/upload"), { method: "POST", body });
+  if (!resp.ok) throw new Error(await parseErrorMessage(resp));
+  return resp.json();
+}

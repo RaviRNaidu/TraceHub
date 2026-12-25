@@ -58,9 +58,20 @@ make migrate
 ```bash
 cd backend
 uv sync
-SKIP_RERANKER_LOAD=true uv run uvicorn app.main:app --reload --port 8000
+uv run python -m app
 ```
-*(Remove `SKIP_RERANKER_LOAD=true` when you want the CPU cross-encoder loaded at startup.)*
+The launcher loads the CPU reranker and uses a psycopg-compatible event loop on Windows.
+Backend: http://127.0.0.1:8000, Swagger: http://127.0.0.1:8000/docs.
+
+For the existing indexed demo without Gemini quota, set `EMBEDDING_CACHE_ONLY=true`
+before starting the backend (`$env:EMBEDDING_CACHE_ONLY='true'` in PowerShell).
+Only questions already present in the embedding cache can run in this mode.
+Use structured chunks for cloud postmortems and fixed chunks for httpx on the current
+86-document slice. Cached demo questions:
+
+- Structured, repo `cloud-postmortems`: “What triggered the February 28, 2017 AWS S3 outage in US-EAST-1?”
+- Fixed, repo `httpx`: “What timeout exception does httpx raise on a read timeout?”
+- Structured: “What was TraceHub's Q4 2025 enterprise SaaS ARR and customer churn rate?”
 
 ### 3. Run the Frontend UI
 ```bash

@@ -45,7 +45,12 @@ from app.search.retriever import (
     Retriever,
     assign_citation_labels,
 )
-from app.trace.store import PostgresTraceStore, TraceStore, verify_citations
+from app.trace.store import (
+    PostgresTraceStore,
+    TraceStore,
+    normalize_citation_labels,
+    verify_citations,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["search"])
@@ -75,6 +80,7 @@ async def _default_deps_context(
             output_dim=settings.embed_dim,
             batch_size=settings.embed_batch_size,
             cache=embed_cache,
+            cache_only=settings.embedding_cache_only,
         )
         llm_cache = PostgresLLMCache(conn)
         llm_client = OpenAICompatLLMClient(
@@ -350,6 +356,7 @@ async def ask_question(
                 raw_answer,
                 [settings.gemini_api_key, settings.llm_api_key],
             )
+            answer_text = normalize_citation_labels(answer_text)
             citation_valid_rate, invalid_citations = verify_citations(
                 answer_text,
                 len(labeled),

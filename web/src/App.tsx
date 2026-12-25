@@ -5,14 +5,17 @@ import { IngestPage } from "./pages/IngestPage";
 import { SearchPage } from "./pages/SearchPage";
 import { TracesPage } from "./pages/TracesPage";
 
-type TabKey = "search" | "compare" | "traces" | "ingest";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
+import { CircuitBoard, Database } from "lucide-react";
+import { AnimatedTabs, type TabKey } from "./components/ui/AnimatedTabs";
 
-const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: "search", label: "Search" },
-  { key: "compare", label: "Compare" },
-  { key: "traces", label: "Traces" },
-  { key: "ingest", label: "Ingest" },
-];
+const titles = { search: "Search workspace", compare: "Compare retrieval", traces: "Query traces", ingest: "Ingest sources" };
+const descriptions = {
+  search: "Query indexed sources and follow the evidence behind each answer.",
+  compare: "Inspect how each retrieval strategy ranks the same sources.",
+  traces: "Review recorded queries, citations, and execution times.",
+  ingest: "Index an allowed folder or public repository.",
+};
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>("search");
@@ -32,73 +35,39 @@ export default function App() {
     };
   }, []);
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="sticky top-0 z-20 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/10 font-mono text-sm font-bold text-cyan-300">
-              TH
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold tracking-tight text-slate-100">TraceHub</h1>
-              <p className="font-mono text-[10px] text-slate-500">
-                Hybrid RRF · Rerank · Verified Citations
-              </p>
-            </div>
-          </div>
-
-          <nav className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1">
-            {TABS.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setActiveTab(tab.key)}
-                className={[
-                  "rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors",
-                  activeTab === tab.key
-                    ? "bg-slate-800 text-cyan-300 shadow-sm"
-                    : "text-slate-400 hover:text-slate-200",
-                ].join(" ")}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </nav>
-
-          <div className="hidden items-center gap-2 font-mono text-[11px] sm:flex">
-            {health ? (
-              <span
-                className={[
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5",
-                  health.status === "ok"
-                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                    : "border-amber-500/40 bg-amber-500/10 text-amber-300",
-                ].join(" ")}
-              >
-                <span
-                  className={[
-                    "h-1.5 w-1.5 rounded-full",
-                    health.status === "ok" ? "bg-emerald-400" : "bg-amber-400",
-                  ].join(" ")}
-                />
-                db {health.database.connected ? `pgvector ${health.database.pgvector_version ?? "?"}` : "offline"}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 text-slate-500">
-                api unreachable
-              </span>
-            )}
-          </div>
-        </div>
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const update = () => setScrolled(window.scrollY > 8);
+    update();
+    window.addEventListener("scroll", update, {passive:true});
+    return () => window.removeEventListener("scroll", update);
+  }, []);
+  return <MotionConfig reducedMotion="user">
+    <div className="workspace">
+      <div className="ambient" aria-hidden="true"><i/><i/><i/></div>
+      <header className={`floating-header ${scrolled ? "scrolled" : ""}`}>
+        <div className="brand"><span className="brand-icon"><CircuitBoard size={24}/></span>TraceHub</div>
+        <AnimatedTabs active={activeTab} select={setActiveTab} />
+        <span className="db-pill" data-online={health?.database.connected ?? false}>
+          <i/> {health ? (health.database.connected ? `db pgvector ${health.database.pgvector_version ?? "?"}` : "db offline") : "api unreachable"}
+        </span>
       </header>
-
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        {activeTab === "search" && <SearchPage />}
-        {activeTab === "compare" && <ComparePage />}
-        {activeTab === "traces" && <TracesPage />}
-        {activeTab === "ingest" && <IngestPage />}
+      <main className="workspace-main">
+        <AnimatePresence initial={false} mode="wait">
+          <motion.div key={activeTab} initial={{opacity:0, y:6}} animate={{opacity:1,y:0}}
+            exit={{opacity:0,y:-4}} transition={{duration:0.16}}>
+            <div className="view-heading"><div>
+              <h1>{titles[activeTab]}</h1><p>{descriptions[activeTab]}</p>
+            </div>{activeTab === "search" && <div className="pipeline-mark" aria-label="Retrieval pipeline">
+              <Database size={13}/> Retrieve <i/> Rerank <i/> Cite
+            </div>}</div>
+            {activeTab === "search" && <SearchPage />}
+            {activeTab === "compare" && <ComparePage />}
+            {activeTab === "traces" && <TracesPage />}
+            {activeTab === "ingest" && <IngestPage />}
+          </motion.div>
+        </AnimatePresence>
       </main>
     </div>
-  );
+  </MotionConfig>;
 }

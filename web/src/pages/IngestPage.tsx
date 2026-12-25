@@ -1,9 +1,13 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { motion } from "motion/react";
+import { UploadCloud } from "lucide-react";
 import {
   type ChunkStrategy,
   type JobStatusResponse,
+  type SourceType,
   fetchJobStatus,
   postIngest,
+  postUpload,
 } from "../api/client";
 
 const STATUS_STYLES: Record<string, string> = {
@@ -14,14 +18,34 @@ const STATUS_STYLES: Record<string, string> = {
 };
 
 export function IngestPage() {
-  const [pathOrUrl, setPathOrUrl] = useState("eval/fixtures");
-  const [repoName, setRepoName] = useState("red-team-fixtures");
+  const [mode, setMode] = useState<"upload" | "path">("upload");
+  const [file, setFile] = useState<File | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [sourceType, setSourceType] = useState<SourceType>("docs");
+  const [pathOrUrl, setPathOrUrl] = useState("");
+  const [repoName, setRepoName] = useState("");
   const [strategy, setStrategy] = useState<ChunkStrategy>("structured");
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [job, setJob] = useState<JobStatusResponse | null>(null);
+  const repo = repoName.trim();
+  const validRepo = /^[a-z0-9_-]{1,128}$/.test(repo)
+    && !["httpx", "cloud-postmortems", "red-team-fixtures"].includes(repo)
+    && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(repo);
+
+  function chooseFile(files: FileList | null) {
+    const next = files?.[0];
+    if (!next) return;
+    let message = null;
+    if (files.length !== 1) message = "Select one document per job.";
+    else if (!/\.(md|txt|json|py)$/i.test(next.name)) message = "Choose a .md, .txt, .json or .py file.";
+    else if (next.size > 2 * 1024 * 1024) message = "File exceeds 2 MB.";
+    else if (!next.size) message = "Choose a non-empty document.";
+    setErrorMsg(message);
+    setFile(message ? null : next);
+  }
 
   useEffect(() => {
     if (!activeJobId) return;
@@ -52,13 +76,14 @@ export function IngestPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (mode === "upload" && (!file || !validRepo)) return;
     setSubmitting(true);
     setErrorMsg(null);
     setJob(null);
     setActiveJobId(null);
 
     try {
-      const resp = await postIngest({
+      const resp = mode === "upload" && file ? await postUpload(file, repo, strategy, sourceType) : await postIngest({
         path_or_url: pathOrUrl.trim(),
         repo_name: repoName.trim(),
         strategy,
@@ -75,19 +100,41 @@ export function IngestPage() {
     <div className="mx-auto max-w-3xl space-y-5">
       <form
         onSubmit={handleSubmit}
-        className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5"
+        className="space-y-4 glass-panel p-5"
       >
         <div>
           <h2 className="text-sm font-semibold text-slate-100">Enqueue Ingestion Job</h2>
-          <p className="mt-1 text-xs text-slate-400">
+          <div className="animated-tabs mt-3" role="group" aria-label="Ingestion source">
+            {(["upload", "path"] as const).map(value => <button key={value} type="button"
+              aria-pressed={mode === value} disabled={submitting}
+              onClick={() => { setMode(value); setErrorMsg(null); }}>
+              {mode === value && <motion.span layoutId="ingest-mode" className="tab-pill"
+                transition={{type: "spring", stiffness: 440, damping: 36}} />}
+              <span>{value === "upload" ? "Upload File" : "Path / Git URL"}</span>
+            </button>)}
+          </div>
+          {mode === "path" && <p className="mt-2 text-xs text-slate-400">
             Accepts allowlisted local paths (<code className="text-slate-300">corpus</code>,{" "}
             <code className="text-slate-300">eval/fixtures</code>) or public{" "}
             <code className="text-slate-300">https://</code> Git URLs only.
-          </p>
+          </p>}
         </div>
 
         <div className="space-y-3">
-          <label className="block space-y-1 text-xs">
+          {mode === "upload" ? <div>
+            <label className={`relative flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed p-6 text-sm focus-within:ring-2 focus-within:ring-cyan-300 ${dragging ? "border-cyan-300 bg-cyan-400/10" : "border-slate-600 bg-white/[0.025]"}`}
+              onDragOver={e => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={e => { e.preventDefault(); setDragging(false); chooseFile(e.dataTransfer.files); }}>
+              <UploadCloud className="text-cyan-300" aria-hidden />
+              <span className="max-w-full break-words">{file ? file.name : "Drop a document or click to browse"}</span>
+              <span className="text-xs text-slate-400">{file ? `${(file.size / 1024).toFixed(1)} KB` : ".md, .txt, .json, .py · Up to 2 MB"}</span>
+              <input type="file" aria-label="Upload document" accept=".md,.txt,.json,.py"
+                className="sr-only" onChange={e => { chooseFile(e.target.files); e.target.value = ""; }} />
+            </label>
+            {file && <button type="button" onClick={() => {setFile(null); setErrorMsg(null);}}
+              className="mt-1 rounded px-2 py-1 text-xs text-cyan-300">Clear file</button>}
+          </div> : <label className="block space-y-1 text-xs">
             <span className="text-slate-300">path_or_url</span>
             <input
               type="text"
@@ -97,7 +144,7 @@ export function IngestPage() {
               placeholder="corpus/httpx or https://github.com/encode/httpx.git"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
             />
-          </label>
+          </label>}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block space-y-1 text-xs">
@@ -107,10 +154,18 @@ export function IngestPage() {
                 required
                 value={repoName}
                 onChange={(e) => setRepoName(e.target.value)}
-                placeholder="httpx"
+                placeholder="demo-incidents"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
               />
             </label>
+            {mode === "upload" && <label className="block space-y-1 text-xs">
+              <span className="text-slate-300">source_type</span>
+              <select className="w-full px-3 py-2 font-mono" value={sourceType}
+                onChange={e => setSourceType(e.target.value as SourceType)}>
+                <option value="docs">docs</option><option value="postmortem">postmortem</option>
+                <option value="code">code</option>
+              </select>
+            </label>}
 
             <label className="block space-y-1 text-xs">
               <span className="text-slate-300">strategy</span>
@@ -128,21 +183,24 @@ export function IngestPage() {
 
         <button
           type="submit"
-          disabled={submitting}
-          className="rounded-lg bg-cyan-500 px-5 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={submitting || (mode === "upload" && (!file || !validRepo))}
+          className="shiny-button disabled:opacity-50"
         >
           {submitting ? "Submitting..." : "Start Ingestion"}
         </button>
+        {mode === "upload" && repoName && !validRepo && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+          Use an unreserved repository name with 1–128 lowercase letters, digits, hyphens or underscores.
+        </p>}
       </form>
 
       {errorMsg && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 font-mono text-xs text-rose-200">
+        <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 font-mono text-xs text-rose-200">
           {errorMsg}
         </div>
       )}
 
       {job && (
-        <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <section className="space-y-4 glass-panel p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-slate-100">Active Job</h3>
